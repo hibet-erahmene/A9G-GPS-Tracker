@@ -280,25 +280,10 @@ def list_devices():
             active.append(car_id)
     return jsonify(active)
 
-@app.route("/gps", methods=["GET","POST"])
-def gps_handler():
-    car_id = car_id_from_request(request)
-    state  = get_car(car_id)
-    state["last_seen"] = now_utc().isoformat()
-
-    if request.method == "GET":
-        check_trip_end(state, car_id)
-        return jsonify(state["gps_log"])
-
-    data = request.get_json(silent=True) or request.form
-    lat, lng = data.get("lat"), data.get("lng")
-    if lat is None or lng is None:
-        return jsonify({"error": "missing lat/lng"}), 400
-
-    lat, lng = float(lat), float(lng)
-    now_s    = now_utc().isoformat()
-    entry    = {"lat": lat, "lng": lng, "time": now_s}
-    state["gps_log"].append(entry)
+def record_gps(car_id, state, lat, lng):
+    """Store one GPS point and update trip state (shared by /gps and /obd2)."""
+    now_s = now_utc().isoformat()
+    state["gps_log"].append({"lat": lat, "lng": lng, "time": now_s})
     if len(state["gps_log"]) > 500:
         state["gps_log"].pop(0)
 
@@ -319,6 +304,23 @@ def gps_handler():
         elif trip["gps_stable_since"] is None:
             trip["gps_stable_since"] = now_s
 
+
+@app.route("/gps", methods=["GET","POST"])
+def gps_handler():
+    car_id = car_id_from_request(request)
+    state  = get_car(car_id)
+    state["last_seen"] = now_utc().isoformat()
+
+    if request.method == "GET":
+        check_trip_end(state, car_id)
+        return jsonify(state["gps_log"])
+
+    data = request.get_json(silent=True) or request.form
+    lat, lng = data.get("lat"), data.get("lng")
+    if lat is None or lng is None:
+        return jsonify({"error": "missing lat/lng"}), 400
+
+    record_gps(car_id, state, float(lat), float(lng))
     return jsonify({"ok": True, "car_id": car_id}), 200
 
 
@@ -407,6 +409,17 @@ def obd2_handler():
                 )
         except Exception as e:
             print(f"[DIAG] [{car_id}] {e}")
+
+        # Optional GPS point riding along with the OBD2 POST (saves one HTTP round trip).
+        # Old sketches don't send lat/lng, so this is simply skipped for them.
+        try:
+            g_lat, g_lng = data.get("lat"), data.get("lng")
+            if g_lat not in (None, "") and g_lng not in (None, ""):
+                g_lat, g_lng = float(g_lat), float(g_lng)
+                if -90 <= g_lat <= 90 and -180 <= g_lng <= 180:
+                    record_gps(car_id, state, g_lat, g_lng)
+        except Exception as e:
+            print(f"[GPS-in-OBD2] [{car_id}] {e}")
 
         print(f"[OBD2] [{car_id}] spd={obd2['speed']} maf={obd2['maf']} co2={co2_live}")
         return jsonify({"ok": True, "car_id": car_id,
