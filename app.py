@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 import math
+import time
 
 app = Flask(__name__, static_folder='public', static_url_path='')
 from auth import init_auth, car_specs
@@ -36,6 +37,7 @@ def make_car_state():
     return {
         "last_seen": None,
         "gps_log":   [],
+        "speed_hist": [],
         "obd2_data": {"error": "waiting_for_data"},
         "trip": {
             "active":           False,
@@ -341,6 +343,9 @@ def obd2_handler():
                 sp.get("make_type", "General"), sp.get("vehicle_class_type", "Sedan"),
             )
         result["car_id"] = car_id
+        # Burst-sampled speed (list of {t: epoch ms, v: km/h}) so the dashboard can play it back smoothly
+        result["speed_hist"] = state.get("speed_hist", [])[-60:]
+        result["server_ms"]  = int(time.time() * 1000)
         return jsonify(result)
 
     try:
@@ -409,6 +414,23 @@ def obd2_handler():
                 )
         except Exception as e:
             print(f"[DIAG] [{car_id}] {e}")
+
+        # Optional burst of speed samples "v:age,v:age,..." (age in 0.1 s before this POST arrived)
+        try:
+            sph = data.get("sph")
+            if sph:
+                arrive = time.time() * 1000
+                hist   = state.setdefault("speed_hist", [])
+                last_t = hist[-1]["t"] if hist else 0
+                for item in str(sph).split(","):
+                    v, age = item.split(":")
+                    t = int(arrive - float(age) * 100)
+                    v = int(float(v))
+                    if 0 <= v <= 400 and t > last_t:
+                        hist.append({"t": t, "v": v}); last_t = t
+                del hist[:-200]
+        except Exception as e:
+            print(f"[SPEED-HIST] [{car_id}] {e}")
 
         # Optional GPS point riding along with the OBD2 POST (saves one HTTP round trip).
         # Old sketches don't send lat/lng, so this is simply skipped for them.
