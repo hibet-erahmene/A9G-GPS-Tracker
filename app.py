@@ -344,7 +344,13 @@ def obd2_handler():
             )
         result["car_id"] = car_id
         # Burst-sampled speed (list of {t: epoch ms, v: km/h}) so the dashboard can play it back smoothly
-        result["speed_hist"] = state.get("speed_hist", [])[-60:]
+        try:
+            since = int(request.args.get("since", 0))
+        except ValueError:
+            since = 0
+        sh = state.get("speed_hist", [])
+        # first load: recent history for the graph; afterwards only the samples the page doesn't have yet
+        result["speed_hist"] = [p for p in sh if p["t"] > since] if since > 0 else sh[-600:]
         result["server_ms"]  = int(time.time() * 1000)
         return jsonify(result)
 
@@ -428,7 +434,7 @@ def obd2_handler():
                     v = int(float(v))
                     if 0 <= v <= 400 and t > last_t:
                         hist.append({"t": t, "v": v}); last_t = t
-                del hist[:-200]
+                del hist[:-1500]
         except Exception as e:
             print(f"[SPEED-HIST] [{car_id}] {e}")
 
