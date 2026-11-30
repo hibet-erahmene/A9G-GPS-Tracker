@@ -533,6 +533,56 @@
         } catch (e) { console.error('GPS fetch error:', e); }
     }
 
+    // ── Smooth speed playback ────────────────────────────────────────────────
+    // The A9G uploads a burst of speed samples every few seconds; we replay them in order,
+    // slightly delayed, so the speed moves continuously instead of jumping once per upload.
+    const spd = { q: [], offset: 0, lastT: 0, gaps: [], lastArrival: 0, active: false };
+
+    function spdIngest(hist, serverMs) {
+        if (!Array.isArray(hist) || !hist.length || !serverMs) { spd.active = false; return; }
+        spd.offset = serverMs - Date.now();                    // server clock - browser clock
+        let added = 0;
+        for (const p of hist) if (p.t > spd.lastT) { spd.q.push(p); spd.lastT = p.t; added++; }
+        if (added) {
+            const arr = Date.now();
+            if (spd.lastArrival) {
+                spd.gaps.push(arr - spd.lastArrival);
+                if (spd.gaps.length > 5) spd.gaps.shift();
+            }
+            spd.lastArrival = arr;
+        }
+        if (spd.q.length > 120) spd.q.splice(0, spd.q.length - 120);
+        spd.active = Date.now() - spd.lastArrival < 20000;
+    }
+
+    function spdAt(t) {                                        // linear interpolation at server time t
+        const q = spd.q;
+        if (!q.length) return null;
+        if (t <= q[0].t) return q[0].v;
+        for (let i = 1; i < q.length; i++) {
+            if (t <= q[i].t) {
+                const a = q[i - 1], b = q[i], f = (t - a.t) / Math.max(1, b.t - a.t);
+                return a.v + (b.v - a.v) * f;
+            }
+        }
+        return q[q.length - 1].v;
+    }
+
+    function spdFrame() {
+        if (spd.active && autoRefreshEnabled) {
+            const gap   = spd.gaps.length ? spd.gaps.reduce((a, b) => a + b, 0) / spd.gaps.length : 6000;
+            const delay = Math.min(12000, Math.max(2500, gap + 800));   // lag that keeps the buffer filled
+            const v = spdAt(Date.now() + spd.offset - delay);
+            if (v !== null) {
+                const r = Math.round(v);
+                document.getElementById('speed').innerHTML = `${r}<span class="metric-unit"> km/h</span>`;
+                document.getElementById('speedBar').style.width = Math.min(100, r / 2) + '%';
+            }
+        }
+        requestAnimationFrame(spdFrame);
+    }
+    requestAnimationFrame(spdFrame);
+
     // ── OBD2 fetch ───────────────────────────────────────────────────────────
     async function fetchOBD2() {
         if (!autoRefreshEnabled) return;
@@ -553,7 +603,8 @@
                 ? `${v}<span class="metric-unit">${u}</span>` : '--';
 
             document.getElementById('rpm').innerHTML      = data.rpm > 0 ? data.rpm : '--';
-            document.getElementById('speed').innerHTML    = fmt(data.speed,    ' km/h');
+            spdIngest(data.speed_hist, data.server_ms);
+            if (!spd.active) document.getElementById('speed').innerHTML = fmt(data.speed, ' km/h');
             document.getElementById('coolant').innerHTML  = fmt(data.coolant,  ' °C');
             document.getElementById('load').innerHTML     = fmt(data.load,     ' %');
             document.getElementById('throttle').innerHTML = fmt(data.throttle, ' %');
@@ -569,7 +620,7 @@
             const speedPercent = Math.min(100, (data.speed || 0) / 2);
             const co2Percent   = Math.min(100, (data.co2_g_per_km || 0) / 3);
             document.getElementById('rpmBar').style.width   = rpmPercent + '%';
-            document.getElementById('speedBar').style.width = speedPercent + '%';
+            if (!spd.active) document.getElementById('speedBar').style.width = speedPercent + '%';
             document.getElementById('co2Bar').style.width   = co2Percent + '%';
         } catch (e) { console.error('OBD2 fetch error:', e); }
     }
